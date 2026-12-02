@@ -55,3 +55,7 @@ Run `backend/task-drafts.sql` to enable mentor-only drafts. New tasks start as d
 ## Original email exercises
 
 Run `backend/task-eml-files.sql` after the draft migration. Store the original samples in the private `task-eml-files` bucket and reference the filenames in `tasks.eml_file`. Downloads follow the corresponding task’s visibility and first-login password restrictions. The portal downloads the raw message bytes as an attachment for offline analysis.
+
+### Task attachments
+
+Run `backend/task-attachments.sql` in the Supabase SQL Editor after the password-change and task-draft migrations, before publishing the updated website. Mentors can attach, replace, or remove one file (up to 20 MB) in the task editor. The file is held in private storage; signed-in users who can see the task can download it. Draft attachments are restricted to mentors, and users required to change their password cannot access them. Existing `.eml` exercise files and student submissions are unchanged. In demo mode attachments last only until the page is reloaded.
