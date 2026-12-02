@@ -16,6 +16,7 @@ let signInReady = false;
 let mustChangePassword = false;
 const samples = new Map();
 const materialFiles = new Map();
+const taskFiles = new Map();
 const draftAnswers = new Map();
 const materialTypes = new Map([
   ['pdf', 'application/pdf'],
@@ -283,6 +284,7 @@ function taskCard(task) {
   const card = element('article', null, 'card');
   card.append(element('h3', task.title));
   if (task.eml_file) card.append(emlDownloadButton(task.eml_file));
+  if (task.attachment_path) card.append(taskAttachmentButton(task));
   const row = studentSubmission(task.id);
   const canShowAnswerForm = !row && !viewer && (!mentor || studentPreview) && (demo || user);
   const exercise = task.eml_file && canShowAnswerForm ? splitEmlQuestions(task.instructions) : null;
@@ -362,6 +364,29 @@ function submissionForm(task, inline = false, preview = false, questions = null)
     draftAnswers.delete(task.id);
     render();
   }, !inline, preview);
+}
+
+function taskAttachmentButton(task) {
+  const control = button('Faylı endir · ' + task.attachment_name, async () => {
+    control.disabled = true;
+    try {
+      const file = demo ? taskFiles.get(task.attachment_path) : check(
+        await api.storage.from('task-attachments').download(task.attachment_path), 'Fayl endirilmədi.'
+      );
+      if (!file) throw new Error('Fayl tapılmadı.');
+      downloadFile(new Blob([file], { type: 'application/octet-stream' }), task.attachment_name);
+    } catch {
+      $('notice').textContent = 'Tapşırıq faylını endirmək mümkün olmadı.';
+    } finally {
+      control.disabled = false;
+    }
+  }, 'quiet');
+  return control;
+}
+
+async function cleanupTaskFile(path) {
+  if (api) await api.storage.from('task-attachments').remove([path]);
+  else taskFiles.delete(path);
 }
 
 function emlDownloadButton(filename) {
@@ -580,25 +605,56 @@ function taskEditor(existing) {
   const action = existing ? 'Tapşırığı redaktə et' : 'Yeni tapşırıq';
   const visibility = field('Şagirdlərə göstər', 'published', 'checkbox', { checked: Boolean(existing && existing.published !== false) });
   visibility.className = 'checkbox';
+  const removeFile = field('Faylı tapşırıqdan çıxar', 'remove_attachment', 'checkbox');
+  removeFile.className = 'checkbox';
   show('Həftə ' + selectedWeek + ' · Dərs ' + selectedLesson + ' · ' + action, form([
     titleField('Başlıq', existing?.title || ''),
     field('Təlimat', 'instructions', 'textarea', { value: existing?.instructions || '', required: true, maxLength: 4000 }),
+    field('Tapşırıq faylı · maksimum 20 MB', 'attachment', 'file'),
+    ...(existing?.attachment_name ? [element('p', 'Hazırkı fayl: ' + existing.attachment_name), removeFile] : []),
     visibility
   ], 'Saxla', async data => {
     const title = data.get('title').trim();
     const instructions = data.get('instructions').trim();
     if (!title || !instructions) throw new Error('Başlıq və təlimatı doldur.');
     const published = data.get('published') === 'on';
-    if (existing) {
-      const changes = { title, instructions, published };
-      if (api) check(await api.from('tasks').update(changes).eq('id', existing.id).select().single(), 'Tapşırıq yenilənmədi.');
-      ++viewRequest;
-      tasks = tasks.map(task => task.id === existing.id ? { ...task, ...changes } : task);
-    } else {
-      const task = { id: crypto.randomUUID(), week: selectedWeek, lesson: selectedLesson, title, instructions, published };
-      if (api) check(await api.from('tasks').insert(task), 'Tapşırıq paylaşılmadı.');
-      ++viewRequest;
-      tasks.push(task);
+    const file = data.get('attachment');
+    if (file?.name && !file.size) throw new Error('Boş fayl əlavə etmək mümkün deyil.');
+    if (file?.size > 20 * 1024 * 1024 || file?.name?.length > 255) {
+      throw new Error('Fayl 20 MB-dan, adı isə 255 simvoldan çox olmamalıdır.');
+    }
+    const uploadedPath = file?.size ? crypto.randomUUID() : null;
+    if (uploadedPath) {
+      if (api) check(await api.storage.from('task-attachments').upload(uploadedPath, file, {
+        contentType: 'application/octet-stream'
+      }), 'Fayl yüklənmədi. Yenidən cəhd et.');
+      else taskFiles.set(uploadedPath, file);
+    }
+    const remove = data.get('remove_attachment') === 'on';
+    const changes = { title, instructions, published };
+    if (uploadedPath || remove) {
+      changes.attachment_path = uploadedPath;
+      changes.attachment_name = uploadedPath ? file.name : null;
+    }
+    try {
+      if (existing) {
+        if (api) check(await api.from('tasks').update(changes).eq('id', existing.id).select().single(), 'Tapşırıq yenilənmədi.');
+        ++viewRequest;
+        tasks = tasks.map(task => task.id === existing.id ? { ...task, ...changes } : task);
+      } else {
+        const task = { id: crypto.randomUUID(), week: selectedWeek, lesson: selectedLesson, ...changes };
+        if (api) check(await api.from('tasks').insert(task), 'Tapşırıq paylaşılmadı.');
+        ++viewRequest;
+        tasks.push(task);
+      }
+    } catch (error) {
+      // The storage policy prevents deleting a file if an uncertain request committed.
+      if (uploadedPath) await cleanupTaskFile(uploadedPath).catch(() => {});
+      updateView();
+      throw error;
+    }
+    if (existing?.attachment_path && (uploadedPath || remove)) {
+      await cleanupTaskFile(existing.attachment_path).catch(() => {});
     }
     render();
   }));
