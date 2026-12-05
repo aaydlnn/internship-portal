@@ -68,3 +68,5 @@ textarea{resize:vertical;min-height:105px}.form-error{color:#9a2735}.form-error:
 .draft-tag{justify-self:start;border-radius:99px;padding:4px 9px;background:#f9eac5;color:#654300;font-size:.88rem;font-weight:700}
 
 .bar-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+
+#lesson-files{display:grid;gap:10px}.extra-file{display:flex;align-items:center;gap:7px;flex-wrap:wrap}.extra-file p{flex:1 1 100%;overflow-wrap:anywhere}

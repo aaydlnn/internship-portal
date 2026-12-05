@@ -6,6 +6,7 @@ const demo = !config.url && !config.publishableKey;
 let api, user, mentor = false, rosterMissing = false, week = 1, lesson = 1;
 let tasks = demo ? [...initialTasks] : [];
 let submissions = [];
+let lessonFiles = [];
 let viewer = false;
 let studentPreview = false;
 let students = demo ? [{ id: 'student-demo', display_name: 'Nümunə şagird' }] : [];
@@ -17,6 +18,7 @@ let mustChangePassword = false;
 const samples = new Map();
 const materialFiles = new Map();
 const taskFiles = new Map();
+const extraFiles = new Map();
 const draftAnswers = new Map();
 const materialTypes = new Map([
   ['pdf', 'application/pdf'],
@@ -93,17 +95,19 @@ async function refresh() {
   const request = ++viewRequest;
   if (api) {
     const member = user && !rosterMissing && !mustChangePassword;
-    const [detailResult, taskResult, submissionResult, rosterResult] = await Promise.all([
+    const [detailResult, taskResult, submissionResult, rosterResult, fileResult] = await Promise.all([
       api.from('site_details').select('*'),
       member ? api.from('tasks').select('*').order('created_at').order('id') : null,
       member ? api.from('submissions').select('*').order('submitted_at', { ascending: false }) : null,
-      member && (mentor || viewer) ? api.rpc('portal_student_roster') : null
+      member && (mentor || viewer) ? api.rpc('portal_student_roster') : null,
+      member ? api.from('lesson_extra_files').select('*').order('created_at').order('id') : null
     ]);
     if (request !== viewRequest) return;
     const rows = check(detailResult, 'Portal məlumatlarını yükləmək mümkün olmadı.');
     tasks = member ? check(taskResult, 'Tapşırıqları yükləmək mümkün olmadı.') : [];
     submissions = member ? check(submissionResult, 'Təqdimatları yükləmək mümkün olmadı.') : [];
     students = rosterResult ? check(rosterResult, 'Şagird siyahısı yüklənmədi.') : [];
+    lessonFiles = fileResult ? check(fileResult, 'Əlavə dərs faylları yüklənmədi.') : [];
     details = new Map(rows.map(row => [row.section, row]));
   }
   render();
@@ -125,6 +129,7 @@ async function loadAccount(sessionUser) {
   user = sessionUser;
   tasks = [];
   submissions = [];
+  lessonFiles = [];
   details.clear();
   mentor = false;
   viewer = false;
@@ -247,6 +252,10 @@ function render() {
   if (external) $('material-link').href = external;
   else $('material-link').removeAttribute('href');
   $('no-material').hidden = hasMaterial;
+  const currentFiles = lessonFiles.filter(file => file.section === info.section);
+  $('add-lesson-file').hidden = !mentorView;
+  $('no-lesson-files').hidden = currentFiles.length > 0;
+  $('lesson-files').replaceChildren(...currentFiles.map(file => lessonFileCard(file, mentorView)));
   $('editor').hidden = !mentorView;
   const completed = current.filter(task => studentSubmission(task.id)).length;
   $('progress-panel').hidden = reviewView || !current.length;
@@ -430,6 +439,64 @@ $('download-material').onclick = async () => {
   } finally {
     control.disabled = false;
   }
+};
+
+
+function lessonFileCard(row, canEdit) {
+  const card = element('div', null, 'extra-file');
+  const name = element('p', row.file_name);
+  const download = button('Endir', async () => {
+    download.disabled = true;
+    try {
+      const file = demo ? extraFiles.get(row.id) : check(
+        await api.storage.from('lesson-extra-files').download(row.id), 'Fayl endirilmədi.'
+      );
+      if (!file) throw new Error('Fayl tapılmadı.');
+      downloadFile(new Blob([file], { type: 'application/octet-stream' }), row.file_name);
+    } catch (error) { $('notice').textContent = error.message || 'Fayl endirilmədi.'; }
+    finally { download.disabled = false; }
+  }, 'quiet');
+  card.append(name, download);
+  if (canEdit) card.append(button('Sil', () => {
+    show('Faylı dərsdən sil', form([
+      element('p', '“' + row.file_name + '” faylını bu dərsdən silmək istəyirsən?')
+    ], 'Faylı sil', async () => {
+      if (api) check(await api.from('lesson_extra_files').delete().eq('id', row.id), 'Fayl silinmədi.');
+      lessonFiles = lessonFiles.filter(item => item.id !== row.id);
+      if (api) await api.storage.from('lesson-extra-files').remove([row.id]);
+      else extraFiles.delete(row.id);
+      render();
+    }));
+  }, 'quiet'));
+  return card;
+}
+
+$('add-lesson-file').onclick = () => {
+  const section = lessonDetails(week, lesson).section;
+  show('Əlavə dərs faylı', form([
+    field('Fayl seç · maksimum 20 MB', 'file', 'file', { required: true })
+  ], 'Yüklə', async data => {
+    const file = data.get('file');
+    if (!file?.size || file.size > 20 * 1024 * 1024 || file.name.length > 255) {
+      throw new Error('Fayl seç. Maksimum ölçü 20 MB, fayl adı isə 255 simvol ola bilər.');
+    }
+    const row = { id: crypto.randomUUID(), section, file_name: file.name };
+    if (api) {
+      check(await api.storage.from('lesson-extra-files').upload(row.id, file, {
+        contentType: 'application/octet-stream'
+      }), 'Fayl yüklənmədi.');
+      try {
+        check(await api.from('lesson_extra_files').insert(row), 'Fayl dərsə əlavə edilmədi.');
+      } catch (error) {
+        // Storage only removes unreferenced objects if the insert succeeded despite a timeout.
+        await api.storage.from('lesson-extra-files').remove([row.id]);
+        throw error;
+      }
+    } else extraFiles.set(row.id, file);
+    ++viewRequest;
+    lessonFiles.push(row);
+    render();
+  }));
 };
 
 function attachmentButton(row) {
