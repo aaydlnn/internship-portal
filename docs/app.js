@@ -473,29 +473,42 @@ function lessonFileCard(row, canEdit) {
 
 $('add-lesson-file').onclick = () => {
   const section = lessonDetails(week, lesson).section;
-  show('Əlavə dərs faylı', form([
-    field('Fayl seç · maksimum 20 MB', 'file', 'file', { required: true })
-  ], 'Yüklə', async data => {
-    const file = data.get('file');
-    if (!file?.size || file.size > 20 * 1024 * 1024 || file.name.length > 255) {
-      throw new Error('Fayl seç. Maksimum ölçü 20 MB, fayl adı isə 255 simvol ola bilər.');
+  const fileField = field('Faylları seç · hər biri maksimum 20 MB', 'files', 'file', { required: true, multiple: true });
+  show('Əlavə dərs faylları', form([fileField], 'Yüklə', async data => {
+    const files = data.getAll('files');
+    if (!files.length || files.some(file => !file.size || file.size > 20 * 1024 * 1024 || file.name.length > 255)) {
+      throw new Error('Faylları seç. Hər fayl maksimum 20 MB, fayl adı isə 255 simvol ola bilər.');
     }
-    const row = { id: crypto.randomUUID(), section, file_name: file.name };
-    if (api) {
-      check(await api.storage.from('lesson-extra-files').upload(row.id, file, {
-        contentType: 'application/octet-stream'
-      }), 'Fayl yüklənmədi.');
+    const failed = [];
+    let added = 0;
+    for (const file of files) {
+      const row = { id: crypto.randomUUID(), section, file_name: file.name };
       try {
-        check(await api.from('lesson_extra_files').insert(row), 'Fayl dərsə əlavə edilmədi.');
-      } catch (error) {
-        // Storage only removes unreferenced objects if the insert succeeded despite a timeout.
-        await api.storage.from('lesson-extra-files').remove([row.id]);
-        throw error;
+        if (api) {
+          check(await api.storage.from('lesson-extra-files').upload(row.id, file, {
+            contentType: 'application/octet-stream'
+          }), 'Fayl yüklənmədi.');
+          try {
+            check(await api.from('lesson_extra_files').insert(row), 'Fayl dərsə əlavə edilmədi.');
+          } catch (error) {
+            // Storage only removes unreferenced objects if an insert succeeded despite a timeout.
+            await api.storage.from('lesson-extra-files').remove([row.id]);
+            throw error;
+          }
+        } else extraFiles.set(row.id, file);
+        lessonFiles.push(row);
+        added++;
+      } catch {
+        failed.push(file.name);
       }
-    } else extraFiles.set(row.id, file);
+    }
     ++viewRequest;
-    lessonFiles.push(row);
     render();
+    if (failed.length) {
+      fileField.firstElementChild.value = '';
+      throw new Error((added ? added + ' fayl əlavə edildi. ' : '') +
+        'Yüklənmədi: ' + failed.join(', ') + '. Yalnız bu faylları yenidən seçib cəhd edə bilərsən.');
+    }
   }));
 };
 
