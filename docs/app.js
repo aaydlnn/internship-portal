@@ -246,6 +246,7 @@ function render() {
   $('resource').hidden = !hasMaterial;
   $('material-title').textContent = info.material_title || (slides ? 'İnteraktiv slaydlar' : info.material_file_name || 'Dərs materialı');
   $('material-meta').textContent = slides ? '32 slayd' : uploaded ? info.material_file_name : 'Xarici keçid';
+  $('material-meta').hidden = $('material-meta').textContent === $('material-title').textContent;
   $('open-lesson').hidden = !slides;
   $('material-link').hidden = !external;
   $('download-material').hidden = !uploaded;
