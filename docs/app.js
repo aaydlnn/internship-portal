@@ -285,7 +285,7 @@ function render() {
   $('progress').textContent = completed + ' / ' + current.length + ' təqdim edilib';
   $('meter').max = current.length || 1;
   $('meter').value = completed;
-  $('tasks').replaceChildren(...(current.length ? current.map(taskCard) : [
+  $('tasks').replaceChildren(...(current.length ? current.map(taskCard) : isCtfLesson && !hideCtf ? [] : [
     element('p', !demo && !user ? 'Tapşırıqlar girişdən sonra görünür.' : 'Bu dərs üçün tapşırıq hələ paylaşılmayıb.', 'empty')
   ]));
   $('mentor').hidden = !reviewView;
@@ -304,27 +304,32 @@ function render() {
 }
 
 function renderCtf(mentorView) {
-  const card = element('article', null, 'card');
-  card.append(element('h3', 'CTF · Flag yoxlaması'));
+  const cards = [];
   if (mentorView) {
-    card.append(element('p', (lessonRelease.get('lesson-4-1') ? 'Dərs tələbələrə görünür.' : 'Qaralama · dərs tələbələrdən gizlidir.') +
+    const status = element('article', null, 'card');
+    status.style.marginBottom = '12px';
+    status.append(element('p', (lessonRelease.get('lesson-4-1') ? 'Dərs tələbələrə görünür.' : 'Qaralama · dərs tələbələrdən gizlidir.') +
       (ctfReady ? ' İki flag təyin edilib.' : ' Flaglar hələ təyin edilməyib.')));
     if (students.length) {
       for (const student of students) {
         const count = ctfSolves.filter(row => row.student_id === student.id).length;
-        card.append(element('p', student.display_name + ' · ' + count + ' / 2 flag'));
+        status.append(element('p', student.display_name + ' · ' + count + ' / 2 flag'));
       }
     }
-  } else if (viewer) {
-    card.append(element('p', 'Nəticələr mentor tərəfindən izlənilir.'));
-  } else if (studentPreview) {
-    card.append(element('p', 'Tələbələr burada iki flagı yoxlaya biləcəklər.'));
-  } else if (!ctfReady) {
-    card.append(element('p', 'Flag yoxlaması hələ hazır deyil.'));
+    cards.push(status);
+  }
+  if (!ctfReady && !mentorView && !studentPreview) {
+    cards.push(element('p', 'Flag yoxlaması hələ hazır deyil.'));
   } else {
     for (const number of [1, 2]) {
-      if (ctfSolves.some(row => row.student_id === user?.id && row.flag_number === number)) {
-        card.append(element('p', 'Flag ' + number + ' · Düzgün ✓', 'tag'));
+      const card = element('article', null, 'card');
+      card.style.marginBottom = '12px';
+      card.append(element('h3', 'Tapşırıq ' + number + ' · Flag ' + number));
+      card.append(element('p', 'Flag ' + number + '-i tapın və aşağıda yoxlayın.'));
+      cards.push(card);
+      if (mentorView || viewer) continue;
+      if (!studentPreview && ctfSolves.some(row => row.student_id === user?.id && row.flag_number === number)) {
+        card.append(element('p', 'Düzgün ✓', 'tag'));
         continue;
       }
       const input = element('input');
@@ -334,7 +339,7 @@ function renderCtf(mentorView) {
       input.maxLength = 256;
       const result = element('p', '', 'form-error');
       result.setAttribute('role', 'status');
-      const send = button('Flag ' + number + ' yoxla', async () => {
+      const send = button('Yoxla', async () => {
         const value = input.value.trim();
         if (!value) { result.textContent = 'Flagı daxil edin.'; return; }
         send.disabled = true;
@@ -345,10 +350,14 @@ function renderCtf(mentorView) {
           else result.textContent = 'Flag düzgün deyil. Yenidən yoxlaya bilərsiniz.';
         } finally { send.disabled = false; }
       });
+      if (studentPreview) {
+        input.disabled = true;
+        send.disabled = true;
+      }
       card.append(input, send, result);
     }
   }
-  $('ctf-panel').replaceChildren(card);
+  $('ctf-panel').replaceChildren(...cards);
 }
 
 $('lesson-release').onclick = async () => {
