@@ -7,6 +7,9 @@ let api, user, mentor = false, rosterMissing = false, week = 1, lesson = 1;
 let tasks = demo ? [...initialTasks] : [];
 let submissions = [];
 let lessonFiles = [];
+let lessonRelease = new Map();
+let ctfSolves = [];
+let ctfReady = false;
 let viewer = false;
 let studentPreview = false;
 let students = demo ? [{ id: 'student-demo', display_name: 'Nümunə şagird' }] : [];
@@ -95,12 +98,15 @@ async function refresh() {
   const request = ++viewRequest;
   if (api) {
     const member = user && !rosterMissing && !mustChangePassword;
-    const [detailResult, taskResult, submissionResult, rosterResult, fileResult] = await Promise.all([
+    const [detailResult, taskResult, submissionResult, rosterResult, fileResult, releaseResult, solveResult, readyResult] = await Promise.all([
       api.from('site_details').select('*'),
       member ? api.from('tasks').select('*').order('created_at').order('id') : null,
       member ? api.from('submissions').select('*').order('submitted_at', { ascending: false }) : null,
       member && (mentor || viewer) ? api.rpc('portal_student_roster') : null,
-      member ? api.from('lesson_extra_files').select('*').order('created_at').order('id') : null
+      member ? api.from('lesson_extra_files').select('*').order('created_at').order('id') : null,
+      member ? api.from('lesson_release').select('section,released') : null,
+      member ? api.from('ctf_solves').select('student_id,flag_number,solved_at') : null,
+      member ? api.rpc('ctf_ready') : null
     ]);
     if (request !== viewRequest) return;
     const rows = check(detailResult, 'Portal məlumatlarını yükləmək mümkün olmadı.');
@@ -108,6 +114,9 @@ async function refresh() {
     submissions = member ? check(submissionResult, 'Təqdimatları yükləmək mümkün olmadı.') : [];
     students = rosterResult ? check(rosterResult, 'Şagird siyahısı yüklənmədi.') : [];
     lessonFiles = fileResult ? check(fileResult, 'Əlavə dərs faylları yüklənmədi.') : [];
+    lessonRelease = new Map((releaseResult ? check(releaseResult, 'Dərs görünüşü yüklənmədi.') : []).map(row => [row.section, row.released]));
+    ctfSolves = solveResult ? check(solveResult, 'CTF nəticələri yüklənmədi.') : [];
+    ctfReady = readyResult ? Boolean(check(readyResult, 'CTF məlumatları yüklənmədi.')) : false;
     details = new Map(rows.map(row => [row.section, row]));
   }
   render();
@@ -130,6 +139,9 @@ async function loadAccount(sessionUser) {
   tasks = [];
   submissions = [];
   lessonFiles = [];
+  lessonRelease.clear();
+  ctfSolves = [];
+  ctfReady = false;
   details.clear();
   mentor = false;
   viewer = false;
@@ -195,12 +207,21 @@ function render() {
   if (!canViewPortal) renderSignIn();
   else $('login-form').replaceChildren();
   const info = lessonDetails(week, lesson);
-  const external = info.material_hidden ? '' : materialUrl(info.material_url);
-  const uploaded = !info.material_hidden && Boolean(info.material_file_path);
+  const isCtfLesson = week === 4 && lesson === 1;
+  const ctfReleased = lessonRelease.get('lesson-4-1') === true;
+  const hideCtf = isCtfLesson && !mentorView && !ctfReleased;
+  $('lesson-release').hidden = !mentorView || !isCtfLesson;
+  $('lesson-release').textContent = ctfReleased ? 'Şagirdlərdən gizlət' : 'Şagirdlərə göstər';
+  $('ctf-configure').hidden = !mentorView || !isCtfLesson;
+  $('ctf-panel').hidden = !isCtfLesson || hideCtf;
+  if (!$('ctf-panel').hidden) renderCtf(mentorView);
+  const external = info.material_hidden || hideCtf ? '' : materialUrl(info.material_url);
+  const uploaded = !hideCtf && !info.material_hidden && Boolean(info.material_file_path);
   const slides = !info.material_hidden && !external && !uploaded && week === 1 && lesson === 1;
   const hasMaterial = Boolean(external || slides || uploaded);
   const lessonTasks = (weekNumber, lessonNumber) =>
-    tasks.filter(task => task.week === weekNumber && task.lesson === lessonNumber && (mentorView || task.published !== false));
+    tasks.filter(task => task.week === weekNumber && task.lesson === lessonNumber &&
+      (mentorView || ((weekNumber !== 4 || lessonNumber !== 1 || ctfReleased) && task.published !== false)));
   const current = lessonTasks(week, lesson);
   const select = (weekNumber, lessonNumber, focusId) => {
     openStudents.clear();
@@ -230,19 +251,20 @@ function render() {
     item.id = id;
     item.setAttribute('aria-current', String(lesson === number));
     const lessonInfo = lessonDetails(week, number);
-    item.append(element('span', lessonInfo.title));
+    const isHiddenCtf = week === 4 && number === 1 && !mentorView && !ctfReleased;
+    item.append(element('span', isHiddenCtf ? 'Dərs 1' : lessonInfo.title));
     const count = lessonTasks(week, number).filter(task => task.published !== false).length;
     if (count) item.append(element('small', count + ' tapşırıq'));
-    else if (!lessonInfo.material_hidden && (lessonInfo.material_file_path || materialUrl(lessonInfo.material_url) || (week === 1 && number === 1))) {
+    else if (!isHiddenCtf && !lessonInfo.material_hidden && (lessonInfo.material_file_path || materialUrl(lessonInfo.material_url) || (week === 1 && number === 1))) {
       item.append(element('small', 'Material'));
     }
     return item;
   }));
   $('breadcrumb').textContent = 'Həftə ' + week + ' / Dərs ' + lesson;
   $('week-label').textContent = 'HƏFTƏ ' + week + ' · DƏRS ' + lesson;
-  $('heading').textContent = info.title;
-  $('intro').textContent = info.description;
-  $('intro').hidden = !info.description;
+  $('heading').textContent = hideCtf ? 'Dərs 1' : info.title;
+  $('intro').textContent = hideCtf ? '' : info.description;
+  $('intro').hidden = hideCtf || !info.description;
   $('resource').hidden = !hasMaterial;
   $('material-title').textContent = info.material_title || (slides ? 'İnteraktiv slaydlar' : info.material_file_name || 'Dərs materialı');
   $('material-meta').textContent = slides ? '32 slayd' : uploaded ? info.material_file_name : 'Xarici keçid';
@@ -253,7 +275,7 @@ function render() {
   if (external) $('material-link').href = external;
   else $('material-link').removeAttribute('href');
   $('no-material').hidden = hasMaterial;
-  const currentFiles = lessonFiles.filter(file => file.section === info.section);
+  const currentFiles = hideCtf ? [] : lessonFiles.filter(file => file.section === info.section);
   $('add-lesson-file').hidden = !mentorView;
   $('no-lesson-files').hidden = currentFiles.length > 0;
   $('lesson-files').replaceChildren(...currentFiles.map(file => lessonFileCard(file, mentorView)));
@@ -280,6 +302,70 @@ function render() {
   }
 
 }
+
+function renderCtf(mentorView) {
+  const card = element('article', null, 'card');
+  card.append(element('h3', 'CTF · Flag yoxlaması'));
+  if (mentorView) {
+    card.append(element('p', (lessonRelease.get('lesson-4-1') ? 'Dərs tələbələrə görünür.' : 'Qaralama · dərs tələbələrdən gizlidir.') +
+      (ctfReady ? ' İki flag təyin edilib.' : ' Flaglar hələ təyin edilməyib.')));
+    if (students.length) {
+      for (const student of students) {
+        const count = ctfSolves.filter(row => row.student_id === student.id).length;
+        card.append(element('p', student.display_name + ' · ' + count + ' / 2 flag'));
+      }
+    }
+  } else if (viewer) {
+    card.append(element('p', 'Nəticələr mentor tərəfindən izlənilir.'));
+  } else if (studentPreview) {
+    card.append(element('p', 'Tələbələr burada iki flagı yoxlaya biləcəklər.'));
+  } else if (!ctfReady) {
+    card.append(element('p', 'Flag yoxlaması hələ hazır deyil.'));
+  } else {
+    for (const number of [1, 2]) {
+      if (ctfSolves.some(row => row.student_id === user?.id && row.flag_number === number)) {
+        card.append(element('p', 'Flag ' + number + ' · Düzgün ✓', 'tag'));
+        continue;
+      }
+      const input = element('input');
+      input.placeholder = 'Flag ' + number;
+      input.setAttribute('aria-label', 'Flag ' + number);
+      input.autocomplete = 'off';
+      input.maxLength = 256;
+      const result = element('p', '', 'form-error');
+      result.setAttribute('role', 'status');
+      const send = button('Flag ' + number + ' yoxla', async () => {
+        const value = input.value.trim();
+        if (!value) { result.textContent = 'Flagı daxil edin.'; return; }
+        send.disabled = true;
+        try {
+          const response = await api.rpc('ctf_submit', { number, candidate: value });
+          if (response.error) { result.textContent = 'Yoxlama alınmadı. Bir az sonra yenidən yoxlayın.'; return; }
+          if (response.data) { await refresh(); }
+          else result.textContent = 'Flag düzgün deyil. Yenidən yoxlaya bilərsiniz.';
+        } finally { send.disabled = false; }
+      });
+      card.append(input, send, result);
+    }
+  }
+  $('ctf-panel').replaceChildren(card);
+}
+
+$('lesson-release').onclick = async () => {
+  try {
+    const released = lessonRelease.get('lesson-4-1') === true;
+    check(await api.rpc('set_lesson_release', { section_name: 'lesson-4-1', make_visible: !released }), 'Dərsin görünüşü dəyişmədi.');
+    await refresh();
+  } catch (error) { $('notice').textContent = error.message; }
+};
+
+$('ctf-configure').onclick = () => show('CTF flaglarını təyin et', form([
+  field('Flag 1', 'flag1', 'password', { required: true, maxLength: 256, autocomplete: 'new-password' }),
+  field('Flag 2', 'flag2', 'password', { required: true, maxLength: 256, autocomplete: 'new-password' })
+], 'Saxla', async data => {
+  check(await api.rpc('ctf_configure', { flag1: data.get('flag1'), flag2: data.get('flag2') }), 'Flaglar saxlanmadı. Uğurlu təqdimatlardan sonra flagları dəyişmək olmur.');
+  await refresh();
+}));
 
 function splitEmlQuestions(instructions) {
   const lines = instructions.trimEnd().split(/\r?\n/);
