@@ -325,7 +325,7 @@ function renderCtf(mentorView) {
       const card = element('article', null, 'card');
       card.style.marginBottom = '12px';
       card.append(element('h3', 'Tapşırıq ' + number + ' · Flag ' + number));
-      card.append(element('p', 'Flag ' + number + '-i tapın və aşağıda yoxlayın.'));
+      card.append(element('p', 'Flagı tapın və aşağıda yoxlayın.'));
       cards.push(card);
       if (mentorView || viewer) continue;
       if (!studentPreview && ctfSolves.some(row => row.student_id === user?.id && row.flag_number === number)) {
