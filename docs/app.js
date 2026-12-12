@@ -7,6 +7,7 @@ let api, user, mentor = false, rosterMissing = false, week = 1, lesson = 1;
 let tasks = demo ? [...initialTasks] : [];
 let submissions = [];
 let lessonFiles = [];
+let submissionFileHistory = [];
 let lessonRelease = new Map();
 let ctfSolves = [];
 let ctfReady = false;
@@ -29,7 +30,13 @@ const materialTypes = new Map([
   ['pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
   ['html', 'text/html'], ['htm', 'text/html']
 ]);
-const mimeTypes = ['application/pdf','image/jpeg','image/png'];
+const submissionAccept = '.pdf,.jpg,.jpeg,.png,.doc,.docx';
+const submissionTypes = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
+  doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
+function submissionFileType(file) {
+  const type = submissionTypes[file.name.split('.').pop().toLowerCase()];
+  return type && (!file.type || file.type === type || file.type === 'application/octet-stream') ? type : null;
+}
 const dateFormat = new Intl.DateTimeFormat('az-AZ', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Baku'
 });
@@ -98,7 +105,7 @@ async function refresh() {
   const request = ++viewRequest;
   if (api) {
     const member = user && !rosterMissing && !mustChangePassword;
-    const [detailResult, taskResult, submissionResult, rosterResult, fileResult, releaseResult, solveResult, readyResult] = await Promise.all([
+    const [detailResult, taskResult, submissionResult, rosterResult, fileResult, releaseResult, solveResult, readyResult, historyResult] = await Promise.all([
       api.from('site_details').select('*'),
       member ? api.from('tasks').select('*').order('created_at').order('id') : null,
       member ? api.from('submissions').select('*').order('submitted_at', { ascending: false }) : null,
@@ -106,7 +113,8 @@ async function refresh() {
       member ? api.from('lesson_extra_files').select('*').order('created_at').order('id') : null,
       member ? api.from('lesson_release').select('section,released') : null,
       member ? api.from('ctf_solves').select('student_id,flag_number,solved_at') : null,
-      member ? api.rpc('ctf_ready') : null
+      member ? api.rpc('ctf_ready') : null,
+      member && (mentor || viewer) ? api.from('submission_file_history').select('*').order('uploaded_at', { ascending: false }) : null
     ]);
     if (request !== viewRequest) return;
     const rows = check(detailResult, 'Portal məlumatlarını yükləmək mümkün olmadı.');
@@ -117,6 +125,7 @@ async function refresh() {
     lessonRelease = new Map((releaseResult ? check(releaseResult, 'Dərs görünüşü yüklənmədi.') : []).map(row => [row.section, row.released]));
     ctfSolves = solveResult ? check(solveResult, 'CTF nəticələri yüklənmədi.') : [];
     ctfReady = readyResult ? Boolean(check(readyResult, 'CTF məlumatları yüklənmədi.')) : false;
+    submissionFileHistory = historyResult ? check(historyResult, 'Fayl tarixçəsi yüklənmədi.') : [];
     details = new Map(rows.map(row => [row.section, row]));
   }
   render();
@@ -139,6 +148,7 @@ async function loadAccount(sessionUser) {
   tasks = [];
   submissions = [];
   lessonFiles = [];
+  submissionFileHistory = [];
   lessonRelease.clear();
   ctfSolves = [];
   ctfReady = false;
@@ -399,6 +409,8 @@ function taskCard(task) {
     card.append(element('span', 'Təqdim edilib · ' + dateFormat.format(new Date(row.submitted_at)), 'tag'));
     if (row.answer) card.append(element('p', row.answer));
     if (row.file_name) card.append(attachmentButton(row));
+    card.append(button(row.file_path ? 'Faylı dəyiş' : 'Fayl əlavə et', () => replaceSubmissionFile(row), 'quiet'));
+    if (row.file_path) card.append(button('Faylı sil', () => removeSubmissionFile(row), 'quiet'));
     if (row.feedback) card.append(element('strong', 'Mentor rəyi'), element('p', row.feedback));
   } else if (mentor && !studentPreview) {
     if (task.published === false) card.append(element('span', 'Qaralama · yalnız mentor görür', 'draft-tag'));
@@ -432,9 +444,7 @@ function submissionForm(task, inline = false, preview = false, questions = null)
     }
     return answerField;
   });
-  if (!inline) {
-    fields.push(field('Fayl · PDF, JPG və PNG · maksimum 10 MB', 'file', 'file', { accept: mimeTypes.join(',') }));
-  }
+  fields.push(field('Fayl · PDF, JPG, PNG, DOC və DOCX · maksimum 10 MB', 'file', 'file', { accept: submissionAccept, disabled: preview }));
   return form(fields, 'Təqdim et', async data => {
     const answers = names.map(name => (data.get(name) || '').trim());
     if (questions && answers.some(answer => !answer)) throw new Error('Beş sualın hamısına cavab yazın.');
@@ -444,8 +454,8 @@ function submissionForm(task, inline = false, preview = false, questions = null)
     if (answer.length > 6000) throw new Error('Cavabların ümumi uzunluğu 6000 simvoldan çox olmamalıdır.');
     const file = data.get('file');
     if (!answer && !file?.size) throw new Error(inline ? 'Bu məktuba cavab yazın.' : 'Cavab yaz və ya fayl seç.');
-    if (file?.size && (!mimeTypes.includes(file.type) || file.size > 10 * 1024 * 1024 || file.name.length > 255)) {
-      throw new Error('PDF, JPG və ya PNG seç. Faylın ölçüsü 10 MB-dan çox olmamalıdır.');
+    if (file?.size && (!submissionFileType(file) || file.size > 10 * 1024 * 1024 || file.name.length > 255)) {
+      throw new Error('PDF, JPG, PNG, DOC və ya DOCX seç. Faylın ölçüsü 10 MB-dan çox olmamalıdır.');
     }
     const id = crypto.randomUUID();
     const studentId = demo ? 'student-demo' : user.id;
@@ -456,7 +466,7 @@ function submissionForm(task, inline = false, preview = false, questions = null)
       if (path) samples.set(path, file);
       submissions.unshift({ ...row, student_email: 'numune@example.com', submitted_at: new Date().toISOString() });
     } else {
-      if (path) check(await api.storage.from('internship-files').upload(path, file), 'Fayl yüklənmədi.');
+      if (path) check(await api.storage.from('internship-files').upload(path, file, { contentType: submissionFileType(file) }), 'Fayl yüklənmədi.');
       const result = await api.from('submissions').insert(row).select().single();
       if (result.error) {
         // A timed-out request may have committed. The storage policy protects referenced files.
@@ -469,6 +479,44 @@ function submissionForm(task, inline = false, preview = false, questions = null)
     draftAnswers.delete(task.id);
     render();
   }, !inline, preview);
+}
+
+function replaceSubmissionFile(row) {
+  show('Faylı yüklə', form([
+    field('Fayl · PDF, JPG, PNG, DOC və DOCX · maksimum 10 MB', 'file', 'file', { accept: submissionAccept, required: true })
+  ], 'Yüklə', async data => {
+    const file = data.get('file');
+    if (!file?.size || !submissionFileType(file) || file.size > 10 * 1024 * 1024 || file.name.length > 255) {
+      throw new Error('PDF, JPG, PNG, DOC və ya DOCX seç. Faylın ölçüsü 10 MB-dan çox olmamalıdır.');
+    }
+    const path = (demo ? 'student-demo' : user.id) + '/' + crypto.randomUUID();
+    if (demo) {
+      samples.set(path, file);
+      row.file_path = path;
+      row.file_name = file.name;
+      render();
+      return;
+    }
+    check(await api.storage.from('internship-files').upload(path, file, { contentType: submissionFileType(file) }), 'Fayl yüklənmədi.');
+    const result = await api.rpc('replace_submission_file', { submission_id: row.id, new_path: path, new_name: file.name });
+    if (result.error) {
+      // Referenced and archived files are protected if the request committed but timed out.
+      await api.storage.from('internship-files').remove([path]);
+      await refresh();
+      throw new Error('Faylı dəyişmək mümkün olmadı. Təqdimatın vəziyyətini yoxla.');
+    }
+    await refresh();
+  }));
+}
+
+function removeSubmissionFile(row) {
+  show('Faylı sil', form([
+    element('p', '“' + row.file_name + '” faylını təqdimatından silmək istəyirsən?')
+  ], 'Faylı sil', async () => {
+    if (demo) { row.file_path = null; row.file_name = null; render(); return; }
+    check(await api.rpc('replace_submission_file', { submission_id: row.id, new_path: null, new_name: null }), 'Fayl silinmədi.');
+    await refresh();
+  }));
 }
 
 function taskAttachmentButton(task) {
@@ -655,9 +703,14 @@ function reviewCard(row, title) {
   card.append(
     element('h3', title),
     element('p', row.student_email + ' · ' + dateFormat.format(new Date(row.submitted_at))),
-    element('p', row.answer || 'Fayl əlavə olunub.')
+    element('p', row.answer || (row.file_path ? 'Fayl əlavə olunub.' : 'Fayl təqdimatdan silinib.'))
   );
   if (row.file_name) card.append(attachmentButton(row));
+  const previousFiles = submissionFileHistory.filter(file => file.submission_id === row.id && file.file_path !== row.file_path);
+  if (previousFiles.length) {
+    card.append(element('strong', 'Əvvəlki fayllar'));
+    for (const file of previousFiles) card.append(attachmentButton(file));
+  }
   if (row.feedback) card.append(element('strong', 'Mentor rəyi'), element('p', row.feedback));
   if (mentor) card.append(button(row.feedback ? 'Rəyi redaktə et' : 'Rəy yaz', () => {
     show('Mentor rəyi', form([
